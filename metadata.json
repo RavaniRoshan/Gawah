@@ -1,0 +1,6 @@
+{
+  "name": "Gawah (गवाह)",
+  "description": "Voice-first Hindi proof-of-work and tamper-evident attendance ledger for daily-wage workers in India.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
