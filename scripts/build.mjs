@@ -22,8 +22,10 @@ function walkJsFiles(dir, out = []) {
 
 const mode = process.argv[2] || 'build';
 
-// 1. Check JS syntax across all /public/src/*.js modules
+// 1. Check JS syntax across all /public/src/*.js modules and /public/sw.js
 const jsFiles = walkJsFiles(path.join(publicDir, 'src'));
+const swFile = path.join(publicDir, 'sw.js');
+if (fs.existsSync(swFile)) jsFiles.push(swFile);
 for (const file of jsFiles) {
   execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
 }

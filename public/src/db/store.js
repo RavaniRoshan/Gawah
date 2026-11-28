@@ -6,6 +6,7 @@
 
 import { GENESIS_HASH, createChainedEntry } from '../chain/hash.js';
 import { formatIsoDate } from '../parse/date.js';
+import { clearLedgerCache, loadLedgerCache, saveLedgerCache } from './offlineCache.js';
 
 const DB_NAME = 'gawah_ledger_v1';
 const DB_VERSION = 1;
@@ -156,6 +157,7 @@ export async function recordTodayCheckin(dealId, now = new Date()) {
  * Clear all IndexedDB entries and metadata.
  */
 export async function clearAllData() {
+  clearLedgerCache();
   const db = await openDb();
   const tx = db.transaction([STORE_ENTRIES, STORE_META], 'readwrite');
   tx.objectStore(STORE_ENTRIES).clear();
@@ -165,36 +167,49 @@ export async function clearAllData() {
 
 /**
  * Derive current active deal and its check-ins from the immutable ledger.
+ * Mirrors snapshots to offline cache and falls back to cached records if IndexedDB is unavailable.
  */
 export async function getLedgerSnapshot() {
-  const [entries, activeDealId, workerName] = await Promise.all([
-    getAllEntries(),
-    getMeta('activeDealId'),
-    getWorkerName(),
-  ]);
+  try {
+    const [entries, activeDealId, workerName] = await Promise.all([
+      getAllEntries(),
+      getMeta('activeDealId'),
+      getWorkerName(),
+    ]);
 
-  const dealEntries = entries.filter((e) => e.type === 'deal');
-  let activeDeal = dealEntries.find((e) => e.dealId === activeDealId) || null;
-  if (!activeDeal && dealEntries.length > 0) {
-    activeDeal = dealEntries[dealEntries.length - 1];
+    const dealEntries = entries.filter((e) => e.type === 'deal');
+    let activeDeal = dealEntries.find((e) => e.dealId === activeDealId) || null;
+    if (!activeDeal && dealEntries.length > 0) {
+      activeDeal = dealEntries[dealEntries.length - 1];
+    }
+
+    const checkins = activeDeal
+      ? entries.filter((e) => e.type === 'checkin' && e.dealId === activeDeal.dealId)
+      : [];
+
+    const todayIso = formatIsoDate(new Date());
+    const todayCheckin = checkins.find((e) => e.data?.date === todayIso) || null;
+
+    const snapshot = {
+      workerName,
+      entries,
+      dealEntries,
+      activeDeal,
+      checkins,
+      todayCheckin,
+      todayIso,
+      fromCache: false,
+    };
+
+    saveLedgerCache(snapshot);
+    return snapshot;
+  } catch (err) {
+    const cached = loadLedgerCache();
+    if (cached) {
+      return cached;
+    }
+    throw err;
   }
-
-  const checkins = activeDeal
-    ? entries.filter((e) => e.type === 'checkin' && e.dealId === activeDeal.dealId)
-    : [];
-
-  const todayIso = formatIsoDate(new Date());
-  const todayCheckin = checkins.find((e) => e.data?.date === todayIso) || null;
-
-  return {
-    workerName,
-    entries,
-    dealEntries,
-    activeDeal,
-    checkins,
-    todayCheckin,
-    todayIso,
-  };
 }
 
 /**

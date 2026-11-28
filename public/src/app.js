@@ -13,6 +13,11 @@ import {
   tamperOneEntry,
 } from './db/store.js';
 import {
+  getIsOffline,
+  loadLedgerCache,
+  registerOfflineCache,
+} from './db/offlineCache.js';
+import {
   createInitialDialogueState,
   getDealSteps,
   interpretConfirmationTranscript,
@@ -26,6 +31,16 @@ import {
   getWeekdaysShort,
 } from './ui/calendar.js';
 import {
+  createInitialCheckInState,
+  processCheckInAudio,
+  renderCheckInView,
+  requestAudioPermission,
+} from './ui/checkInView.js';
+import {
+  CONFIRM_AUTO_DISMISS_MS,
+  createAutoDismissTimer,
+} from './ui/feedbackTimer.js';
+import {
   isSpeechRecognitionSupported,
   listenOnceHindi,
   speakHindi,
@@ -34,6 +49,8 @@ import {
 } from './voice/speech.js';
 
 const appRoot = document.getElementById('app');
+let activeFeedbackTimer = null;
+let feedbackSeq = 0;
 
 const state = {
   lang: loadSavedLang(), // 'hi' | 'en'
@@ -43,7 +60,11 @@ const state = {
   brandTaps: 0,
   brandTapTimer: null,
 
-  // Ledger state from IndexedDB
+  // Connectivity & offline cache status
+  isOffline: getIsOffline(),
+  fromCache: false,
+
+  // Ledger state from IndexedDB (with localStorage offline mirror)
   loading: true,
   workerName: '',
   entries: [],
@@ -55,10 +76,12 @@ const state = {
   // Guided deal dialogue
   dialogue: createInitialDialogueState(),
 
+  // Voice-first CheckInView state
+  checkIn: createInitialCheckInState(),
+
   // Verification & feedback
   verification: null,
   feedback: null, // { kind: 'ok' | 'danger' | 'info', title: string, body: string }
-  voiceCheckinListening: false,
   busyPdf: false,
 };
 
@@ -100,12 +123,124 @@ function setLanguage(nextLang) {
   state.lang = normalized;
   syncDocumentLanguage();
   // Clear transient feedback so stale single-language banner doesn't linger
-  state.feedback = null;
+  clearFeedback({ silent: true });
   render();
 }
 
-function setFeedback(kind, title, body) {
-  state.feedback = { kind, title, body };
+function cancelFeedbackTimer() {
+  if (activeFeedbackTimer) {
+    activeFeedbackTimer.cancel();
+    activeFeedbackTimer = null;
+  }
+}
+
+function clearFeedback({ silent = false } = {}) {
+  cancelFeedbackTimer();
+  state.feedback = null;
+  if (!silent) render();
+}
+
+function highlightElement(selector) {
+  const el = document.querySelector(selector);
+  if (!el) return;
+  if (typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  if (typeof el.focus === 'function') {
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
+    }
+  }
+  el.classList.remove('is-next-step-highlight');
+  // Force reflow so repeat triggers replay cleanly
+  void el.offsetWidth;
+  el.classList.add('is-next-step-highlight');
+  setTimeout(() => {
+    el.classList.remove('is-next-step-highlight');
+  }, 1300);
+}
+
+function executeNextStep(nextStepAction) {
+  if (!nextStepAction) return;
+  if (nextStepAction === 'focus-checkin') {
+    if (state.mobileTab !== 'home') {
+      state.mobileTab = 'home';
+      render();
+    }
+    highlightElement('[data-testid="btn-checkin"]');
+  } else if (nextStepAction === 'open-case-file') {
+    if (state.mobileTab !== 'case') {
+      state.mobileTab = 'case';
+      render();
+    }
+    highlightElement('[data-testid="case-file"]');
+  } else if (nextStepAction === 'focus-verify') {
+    if (state.mobileTab !== 'case') {
+      state.mobileTab = 'case';
+      render();
+    }
+    highlightElement('[data-testid="btn-verify"]');
+  }
+}
+
+function setFeedback(kind, title, body, options = {}) {
+  cancelFeedbackTimer();
+  const autoDismissMs =
+    options.autoDismissMs !== undefined
+      ? options.autoDismissMs
+      : kind === 'ok'
+        ? CONFIRM_AUTO_DISMISS_MS
+        : 0;
+  const id = ++feedbackSeq;
+
+  state.feedback = {
+    id,
+    kind,
+    title,
+    body,
+    autoDismissMs,
+    remainingSeconds: autoDismissMs > 0 ? Math.ceil(autoDismissMs / 1000) : 0,
+    nextStepText: options.nextStepText || '',
+    nextStepBtnLabel: options.nextStepBtnLabel || '',
+    nextStepAction: options.nextStepAction || null,
+  };
+
+  if (autoDismissMs > 0) {
+    activeFeedbackTimer = createAutoDismissTimer({
+      durationMs: autoDismissMs,
+      tickMs: 200,
+      onTick: ({ remainingSeconds, progressRatio }) => {
+        if (!state.feedback || state.feedback.id !== id) return;
+        state.feedback.remainingSeconds = remainingSeconds;
+        const countdownEl = document.querySelector('[data-testid="feedback-countdown"]');
+        if (countdownEl) {
+          countdownEl.textContent = t(state.lang).noticeAutoDismissLabel(remainingSeconds);
+          countdownEl.dataset.remainingSec = String(remainingSeconds);
+        }
+        if (
+          typeof window !== 'undefined' &&
+          window.matchMedia &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ) {
+          const barEl = document.querySelector('[data-testid="feedback-timer-bar"]');
+          if (barEl) {
+            barEl.style.transform = `scaleX(${progressRatio})`;
+          }
+        }
+      },
+      onExpire: () => {
+        if (!state.feedback || state.feedback.id !== id) return;
+        const nextAction = state.feedback.nextStepAction;
+        activeFeedbackTimer = null;
+        state.feedback = null;
+        render();
+        executeNextStep(nextAction);
+      },
+    });
+    activeFeedbackTimer.start();
+  }
 }
 
 async function refreshLedger({ autoVerify = false } = {}) {
@@ -116,6 +251,7 @@ async function refreshLedger({ autoVerify = false } = {}) {
   state.checkins = snap.checkins;
   state.todayCheckin = snap.todayCheckin;
   state.todayIso = snap.todayIso;
+  state.fromCache = Boolean(snap.fromCache);
   state.loading = false;
 
   if (autoVerify && state.entries.length > 0) {
@@ -133,6 +269,7 @@ async function refreshLedger({ autoVerify = false } = {}) {
 async function startDealDialogue() {
   stopListening();
   stopSpeaking();
+  state.checkIn = createInitialCheckInState();
   state.dialogue = {
     ...createInitialDialogueState(),
     active: true,
@@ -140,7 +277,7 @@ async function startDealDialogue() {
     phase: 'ask',
   };
   state.mobileTab = 'home';
-  state.feedback = null;
+  clearFeedback({ silent: true });
   render();
   await promptCurrentStep({ autoListen: isSpeechRecognitionSupported() });
 }
@@ -295,7 +432,12 @@ async function confirmCurrentStep(isYes) {
     setFeedback(
       'ok',
       s.dealSavedTitle,
-      s.dealSavedBody(dealEntry.data.contractorName, formatRupees(dealEntry.data.dailyRate), dealEntry.seq)
+      s.dealSavedBody(dealEntry.data.contractorName, formatRupees(dealEntry.data.dailyRate), dealEntry.seq),
+      {
+        nextStepText: s.noticeNextStepDeal,
+        nextStepBtnLabel: s.noticeNextStepDealBtn,
+        nextStepAction: 'focus-checkin',
+      }
     );
     render();
     await speakHindi(s.dealSavedSpeech, { muted: state.muted, lang: state.lang });
@@ -316,6 +458,7 @@ async function handleCheckin() {
   const s = t(state.lang);
 
   if (!state.activeDeal) {
+    state.checkIn = createInitialCheckInState();
     setFeedback('info', s.needDealTitle, s.needDealBody);
     render();
     await speakHindi(s.needDealSpeech, { muted: state.muted, lang: state.lang });
@@ -324,6 +467,7 @@ async function handleCheckin() {
 
   try {
     const res = await recordTodayCheckin(state.activeDeal.dealId, new Date());
+    state.checkIn = createInitialCheckInState();
     await refreshLedger({ autoVerify: true });
     const dateLabel = formatHindiDate(res.entry.data.date, state.lang);
 
@@ -332,7 +476,16 @@ async function handleCheckin() {
       render();
       await speakHindi(s.dupCheckinSpeech(res.entry.data.time), { muted: state.muted, lang: state.lang });
     } else {
-      setFeedback('ok', s.checkinSavedTitle, s.checkinSavedBody(dateLabel, res.entry.data.time, res.entry.seq));
+      setFeedback(
+        'ok',
+        s.checkinSavedTitle,
+        s.checkinSavedBody(dateLabel, res.entry.data.time, res.entry.seq),
+        {
+          nextStepText: s.noticeNextStepCheckin,
+          nextStepBtnLabel: s.noticeNextStepCheckinBtn,
+          nextStepAction: 'open-case-file',
+        }
+      );
       render();
       await speakHindi(s.checkinSavedSpeech, { muted: state.muted, lang: state.lang });
     }
@@ -342,45 +495,87 @@ async function handleCheckin() {
   }
 }
 
-async function handleVoiceCheckin() {
+function openCheckInView() {
+  stopListening();
+  stopSpeaking();
+  state.dialogue = createInitialDialogueState();
+  state.checkIn = {
+    ...createInitialCheckInState(),
+    active: true,
+    phase: 'idle',
+  };
+  state.mobileTab = 'home';
+  clearFeedback({ silent: true });
+  render();
+}
+
+function closeCheckInView() {
+  stopListening();
+  stopSpeaking();
+  state.checkIn = createInitialCheckInState();
+  render();
+}
+
+async function startCheckInViewMic() {
+  if (!state.checkIn.active) return;
   const s = t(state.lang);
-  if (!isSpeechRecognitionSupported()) {
-    setFeedback('info', s.voiceUnsupportedTitle, s.voiceUnsupportedBody);
+  stopSpeaking();
+
+  state.checkIn.phase = 'requesting_permission';
+  state.checkIn.error = null;
+  render();
+
+  const perm = await requestAudioPermission();
+  if (!state.checkIn.active) return;
+
+  state.checkIn.permission = perm.status;
+  if (perm.status === 'denied') {
+    state.checkIn.phase = 'permission_denied';
     render();
     return;
   }
 
-  state.voiceCheckinListening = true;
+  state.checkIn.phase = 'recording';
   render();
 
-  try {
-    const { transcript } = await listenOnceHindi({ lang: state.lang });
-    state.voiceCheckinListening = false;
-    const lower = transcript.toLowerCase();
-    const isCheckinPhrase =
-      lower.includes('आया') ||
-      lower.includes('aaya') ||
-      lower.includes('aya') ||
-      lower.includes('हाज़िरी') ||
-      lower.includes('haziri') ||
-      lower.includes('आज') ||
-      lower.includes('arrived') ||
-      lower.includes('present') ||
-      lower.includes('check in') ||
-      lower.includes('checkin') ||
-      lower.includes('today');
+  const canLiveListen = isSpeechRecognitionSupported() && perm.status === 'granted';
+  const result = await processCheckInAudio({
+    lang: state.lang,
+    liveListen: canLiveListen ? () => listenOnceHindi({ lang: state.lang }) : null,
+  });
+  if (!state.checkIn.active) return;
 
-    if (isCheckinPhrase) {
-      await handleCheckin();
-    } else {
-      setFeedback('info', s.voiceHeardTitle(transcript), s.voiceCheckinRetryBody);
-      render();
-    }
-  } catch (err) {
-    state.voiceCheckinListening = false;
-    setFeedback('info', s.voiceNoAudioTitle, err.message);
+  state.checkIn.phase = 'processing';
+  render();
+
+  state.checkIn.phase = 'confirm';
+  state.checkIn.heardText = result.transcript;
+  state.checkIn.processedDate = result.date;
+  state.checkIn.processedTime = result.time;
+  state.checkIn.isMockAudio = result.isMockAudio;
+  render();
+
+  await speakHindi(s.checkInViewConfirmQuestion, { muted: state.muted, lang: state.lang });
+}
+
+async function confirmCheckInView(isYes) {
+  if (!state.checkIn.active) return;
+  stopListening();
+  stopSpeaking();
+
+  if (!isYes) {
+    state.checkIn = {
+      ...createInitialCheckInState(),
+      active: true,
+      phase: 'idle',
+    };
     render();
+    return;
   }
+
+  state.checkIn.phase = 'saving';
+  render();
+  await handleCheckin();
 }
 
 /* ============================================================================
@@ -397,7 +592,7 @@ async function handleVerifyChain() {
 
   const result = await verifyChain(state.entries);
   state.verification = result;
-  state.feedback = null;
+  clearFeedback({ silent: true });
   state.mobileTab = 'case';
   render();
 
@@ -411,6 +606,7 @@ async function handleDemoMode() {
   stopListening();
   stopSpeaking();
   state.dialogue = createInitialDialogueState();
+  state.checkIn = createInitialCheckInState();
   const s = t(state.lang);
 
   try {
@@ -420,7 +616,11 @@ async function handleDemoMode() {
     setFeedback(
       'ok',
       s.demoReadyTitle,
-      s.demoReadyBody(displayWorkerName(), seeded.workedDays, seeded.count)
+      s.demoReadyBody(displayWorkerName(), seeded.workedDays, seeded.count),
+      {
+        nextStepText: s.noticeNextStepDemo,
+        nextStepAction: 'focus-verify',
+      }
     );
     render();
   } catch (err) {
@@ -454,7 +654,10 @@ async function handleDownloadPdf() {
     setFeedback(
       'ok',
       s.pdfDoneTitle,
-      s.pdfDoneBody(out.filename, out.workedDays, formatRupees(out.amountOwed), out.pageCount)
+      s.pdfDoneBody(out.filename, out.workedDays, formatRupees(out.amountOwed), out.pageCount),
+      {
+        nextStepText: s.noticeNextStepPdf,
+      }
     );
   } catch (err) {
     setFeedback('danger', s.pdfErrTitle, err.message);
@@ -484,6 +687,7 @@ async function handleClearAll() {
   await clearAllData();
   state.verification = null;
   state.dialogue = createInitialDialogueState();
+  state.checkIn = createInitialCheckInState();
   await refreshLedger({ autoVerify: false });
   setFeedback('info', s.clearedTitle, s.clearedBody);
   render();
@@ -500,6 +704,7 @@ const ICONS = {
   shield: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   download: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
   volume: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+  wifiOff: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" x2="22" y1="2" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"/><path d="M5 13a10 10 0 0 1 5.24-2.76"/><line x1="12" x2="12.01" y1="20" y2="20"/></svg>`,
 };
 
 /* ============================================================================
@@ -508,16 +713,70 @@ const ICONS = {
 
 function renderFeedback() {
   if (!state.feedback) return '';
+  const fb = state.feedback;
+  const s = t(state.lang);
+  const hasTimer = fb.autoDismissMs > 0;
   const cls =
-    state.feedback.kind === 'ok'
-      ? 'notice notice-ok'
-      : state.feedback.kind === 'danger'
-        ? 'notice notice-danger'
-        : 'notice notice-info';
+    fb.kind === 'ok'
+      ? `notice notice-ok ${hasTimer ? 'has-timer' : ''}`
+      : fb.kind === 'danger'
+        ? `notice notice-danger ${hasTimer ? 'has-timer' : ''}`
+        : `notice notice-info ${hasTimer ? 'has-timer' : ''}`;
   return `
-    <div class="${cls}" role="status" aria-live="polite" data-testid="feedback-banner">
-      <p class="notice-title">${escapeHtml(state.feedback.title)}</p>
-      <p class="notice-body">${escapeHtml(state.feedback.body)}</p>
+    <div
+      class="${cls.trim()}"
+      role="status"
+      aria-live="polite"
+      data-testid="feedback-banner"
+      data-feedback-id="${fb.id}"
+    >
+      <div class="notice-head">
+        <p class="notice-title">${escapeHtml(fb.title)}</p>
+        <div class="notice-controls">
+          ${
+            hasTimer
+              ? `<span class="notice-countdown tabular" data-testid="feedback-countdown" data-remaining-sec="${fb.remainingSeconds}">${escapeHtml(s.noticeAutoDismissLabel(fb.remainingSeconds))}</span>`
+              : ''
+          }
+          <button
+            type="button"
+            class="notice-dismiss"
+            data-action="dismiss-feedback"
+            data-testid="btn-dismiss-feedback"
+            aria-label="${escapeHtml(s.noticeDismissAria)}"
+          >
+            ${escapeHtml(s.noticeDismissBtn)}
+          </button>
+        </div>
+      </div>
+      <p class="notice-body">${escapeHtml(fb.body)}</p>
+      ${
+        fb.nextStepText
+          ? `
+        <div class="notice-next-step" data-testid="feedback-next-step">
+          <span>${escapeHtml(fb.nextStepText)}</span>
+          ${
+            fb.nextStepBtnLabel && fb.nextStepAction
+              ? `<button type="button" class="notice-next-btn" data-action="feedback-next-step" data-testid="btn-feedback-next-step">${escapeHtml(fb.nextStepBtnLabel)}</button>`
+              : ''
+          }
+        </div>
+      `
+          : ''
+      }
+      ${
+        hasTimer
+          ? `
+        <div class="notice-timer-track" aria-hidden="true">
+          <div
+            class="notice-timer-bar"
+            data-testid="feedback-timer-bar"
+            style="--notice-duration: ${fb.autoDismissMs}ms"
+          ></div>
+        </div>
+      `
+          : ''
+      }
     </div>
   `;
 }
@@ -649,6 +908,17 @@ function renderHomePanel() {
   if (state.dialogue.active) {
     return renderDialoguePanel();
   }
+  if (state.checkIn.active) {
+    return renderCheckInView({
+      checkInState: state.checkIn,
+      lang: state.lang,
+      activeDeal: state.activeDeal,
+      todayCheckin: state.todayCheckin,
+      micIcon: ICONS.mic,
+      checkIcon: ICONS.check,
+      escapeHtml,
+    });
+  }
 
   const s = t(state.lang);
   const checkedInToday = Boolean(state.todayCheckin);
@@ -706,9 +976,9 @@ function renderHomePanel() {
         <span style="font-size: 0.88rem; color: var(--ink-secondary);">
           ${escapeHtml(s.voiceCheckinHint)}
         </span>
-        <button type="button" class="btn btn-secondary" data-action="voice-checkin">
+        <button type="button" class="btn btn-secondary" data-action="voice-checkin" data-testid="btn-open-checkin-view">
           ${ICONS.mic}
-          <span>${escapeHtml(state.voiceCheckinListening ? s.voiceCheckinListening : s.voiceCheckinBtn)}</span>
+          <span>${escapeHtml(s.voiceCheckinBtn)}</span>
         </button>
       </div>
 
@@ -1006,6 +1276,22 @@ function render() {
             ${escapeHtml(s.demoMode)}
           </button>
         </div>
+
+        ${
+          state.isOffline
+            ? `
+          <div class="topbar-offline-bar" role="status" aria-live="polite" data-testid="offline-indicator">
+            <div class="topbar-offline-inner">
+              <span class="topbar-offline-badge">
+                ${ICONS.wifiOff}
+                <span>${escapeHtml(s.offlineModeLabel)}</span>
+              </span>
+              <span class="topbar-offline-detail">${escapeHtml(s.offlineModeDetail)}</span>
+            </div>
+          </div>
+        `
+            : ''
+        }
       </header>
 
       <main class="workspace">
@@ -1091,6 +1377,25 @@ appRoot.addEventListener('click', (event) => {
   if (!btn) return;
   const action = btn.dataset.action;
 
+  if (action === 'dismiss-feedback') {
+    clearFeedback();
+    return;
+  }
+  if (action === 'feedback-next-step') {
+    const nextAction = state.feedback?.nextStepAction;
+    clearFeedback();
+    executeNextStep(nextAction);
+    return;
+  }
+
+  // Cancel any running confirmation auto-dismiss timer when user interacts elsewhere
+  if (activeFeedbackTimer?.isActive()) {
+    cancelFeedbackTimer();
+    if (state.feedback) {
+      state.feedback.autoDismissMs = 0;
+    }
+  }
+
   if (action === 'set-lang') {
     setLanguage(btn.dataset.lang);
   } else if (action === 'new-deal') {
@@ -1110,7 +1415,15 @@ appRoot.addEventListener('click', (event) => {
   } else if (action === 'checkin') {
     handleCheckin();
   } else if (action === 'voice-checkin') {
-    handleVoiceCheckin();
+    openCheckInView();
+  } else if (action === 'close-checkin-view') {
+    closeCheckInView();
+  } else if (action === 'checkin-view-mic') {
+    startCheckInViewMic();
+  } else if (action === 'checkin-view-confirm-yes') {
+    confirmCheckInView(true);
+  } else if (action === 'checkin-view-confirm-no') {
+    confirmCheckInView(false);
   } else if (action === 'demo-mode') {
     handleDemoMode();
   } else if (action === 'verify-chain') {
@@ -1166,5 +1479,36 @@ window.addEventListener('storage', (event) => {
   }
 });
 
-// Boot application
+window.addEventListener('online', () => {
+  if (state.isOffline) {
+    state.isOffline = false;
+    render();
+  }
+});
+
+window.addEventListener('offline', () => {
+  if (!state.isOffline) {
+    state.isOffline = true;
+    render();
+  }
+});
+
+// Hydrate immediately from localStorage cache if available so records render even offline
+const cachedBootSnapshot = loadLedgerCache();
+if (cachedBootSnapshot && cachedBootSnapshot.entries.length > 0) {
+  state.workerName = cachedBootSnapshot.workerName;
+  state.entries = cachedBootSnapshot.entries;
+  state.activeDeal = cachedBootSnapshot.activeDeal;
+  state.checkins = cachedBootSnapshot.checkins;
+  state.todayCheckin = cachedBootSnapshot.todayCheckin;
+  state.todayIso = cachedBootSnapshot.todayIso;
+  state.fromCache = true;
+  state.loading = false;
+  render();
+}
+
+// Register Cache API Service Worker for offline static asset serving
+registerOfflineCache();
+
+// Boot application & sync from IndexedDB (falling back to cache if IndexedDB fails)
 refreshLedger({ autoVerify: true });

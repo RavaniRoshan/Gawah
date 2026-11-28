@@ -45,6 +45,8 @@ export const STRINGS = {
     navCase: 'केस फ़ाइल',
     demoMode: 'डेमो मोड',
     demoModeFull: 'डेमो मोड (24 दिन)',
+    offlineModeLabel: 'ऑफ़लाइन मोड',
+    offlineModeDetail: 'सहेजी गई हाज़िरी और केस फ़ाइल उपलब्ध हैं',
     langGroupAria: 'भाषा चुनें',
     defaultWorkerName: 'मज़दूर (स्वयं)',
     demoWorkerName: 'सुरेश कुमार (राजमिस्त्री)',
@@ -66,6 +68,21 @@ export const STRINGS = {
     voiceCheckinHint: 'आवाज़ से हाज़िरी: "आज आया" बोलें',
     voiceCheckinBtn: 'बोलकर हाज़िरी',
     voiceCheckinListening: 'सुन रहे हैं...',
+
+    // CheckInView
+    checkInViewAria: 'बोलकर आज की हाज़िरी',
+    checkInViewTitle: 'आवाज़ से हाज़िरी (Check-in)',
+    checkInViewPrompt: 'माइक दबाएँ और "आज आया" बोलें',
+    checkInViewMicBtn: 'बोलकर हाज़िरी लगाएँ (माइक)',
+    checkInViewRequestingPerm: 'माइक्रोफ़ोन अनुमति जाँच रहे हैं...',
+    checkInViewRecording: 'आवाज़ रिकॉर्ड हो रही है... "आज आया" बोलें',
+    checkInViewProcessing: 'आवाज़ प्रोसेस हो रही है...',
+    checkInViewPermDeniedTitle: 'माइक्रोफ़ोन की अनुमति बंद है',
+    checkInViewPermDeniedBody: 'ब्राउज़र सेटिंग में माइक्रोफ़ोन की अनुमति दें या नीचे टैप बटन से आज की हाज़िरी लगाएँ।',
+    checkInViewTapDivider: 'या सीधे टैप करके हाज़िरी लगाएँ',
+    checkInViewTapFallbackBtn: 'टैप करके "आज आया" दर्ज करें',
+    checkInViewMockTag: 'ऑफ़लाइन / मॉक ऑडियो प्रोसेसिंग',
+    checkInViewConfirmQuestion: 'क्या आज की हाज़िरी दर्ज करें?',
 
     mobileSummaryAria: 'सक्रिय काम का सार',
     daysWorkedShort: (n) => `${n} दिन काम`,
@@ -135,6 +152,16 @@ export const STRINGS = {
 
     clearedTitle: 'सभी लोकल रिकॉर्ड साफ़ हो गए',
     clearedBody: 'आप नया काम शुरू कर सकते हैं या डेमो मोड चला सकते हैं।',
+
+    noticeDismissAria: 'सूचना बंद करें',
+    noticeDismissBtn: 'बंद करें',
+    noticeAutoDismissLabel: (sec) => `${sec} सेकंड में अगला कदम`,
+    noticeNextStepDeal: 'अगला कदम: अब "आज आया" दबाकर आज की हाज़िरी लगाएँ',
+    noticeNextStepDealBtn: 'आज की हाज़िरी लगाएँ',
+    noticeNextStepCheckin: 'अगला कदम: केस फ़ाइल में हाज़िरी और हैश चेन देखें',
+    noticeNextStepCheckinBtn: 'केस फ़ाइल देखें',
+    noticeNextStepDemo: 'अगला कदम: केस फ़ाइल में "जाँच करें" या "PDF डाउनलोड करें" आज़माएँ',
+    noticeNextStepPdf: 'अगला कदम: PDF सुरक्षित रखें या होम पर लौटें',
 
     // Case File
     caseFileTitle: 'केस फ़ाइल (Case File)',
@@ -228,6 +255,8 @@ export const STRINGS = {
     navCase: 'Case File',
     demoMode: 'Demo Mode',
     demoModeFull: 'Demo Mode (24 days)',
+    offlineModeLabel: 'Offline Mode',
+    offlineModeDetail: 'Cached attendance records available',
     langGroupAria: 'Select language',
     defaultWorkerName: 'Worker (Self)',
     demoWorkerName: 'Suresh Kumar (Mason)',
@@ -249,6 +278,21 @@ export const STRINGS = {
     voiceCheckinHint: 'Voice check-in: say "Aaj aaya" or "Arrived today"',
     voiceCheckinBtn: 'Voice Check-in',
     voiceCheckinListening: 'Listening...',
+
+    // CheckInView
+    checkInViewAria: 'Voice daily check-in',
+    checkInViewTitle: 'Voice Check-in',
+    checkInViewPrompt: 'Tap the mic and say "Arrived today" or "Aaj aaya"',
+    checkInViewMicBtn: 'Start Voice Check-in (Mic)',
+    checkInViewRequestingPerm: 'Requesting microphone permission...',
+    checkInViewRecording: 'Recording audio... say "Arrived today"',
+    checkInViewProcessing: 'Processing audio...',
+    checkInViewPermDeniedTitle: 'Microphone permission denied',
+    checkInViewPermDeniedBody: 'Allow microphone access in Chrome settings, or use the tap check-in button below.',
+    checkInViewTapDivider: 'or check in directly by tap',
+    checkInViewTapFallbackBtn: 'Tap to Log "Arrived Today"',
+    checkInViewMockTag: 'simulated audio processing',
+    checkInViewConfirmQuestion: 'Confirm today’s attendance entry?',
 
     mobileSummaryAria: 'Active deal summary',
     daysWorkedShort: (n) => `${n} days worked`,
@@ -318,6 +362,16 @@ export const STRINGS = {
 
     clearedTitle: 'All local records cleared',
     clearedBody: 'You can start a new deal or launch Demo Mode.',
+
+    noticeDismissAria: 'Dismiss notice',
+    noticeDismissBtn: 'Dismiss',
+    noticeAutoDismissLabel: (sec) => `Next step in ${sec}s`,
+    noticeNextStepDeal: 'Next step: tap "Arrived Today" to log today’s attendance',
+    noticeNextStepDealBtn: 'Go to Check-in',
+    noticeNextStepCheckin: 'Next step: review attendance & hash chain in Case File',
+    noticeNextStepCheckinBtn: 'Open Case File',
+    noticeNextStepDemo: 'Next step: try "Verify Chain" or "Download PDF" in Case File',
+    noticeNextStepPdf: 'Next step: keep your PDF safe or return to Home',
 
     // Case File
     caseFileTitle: 'Case File',
