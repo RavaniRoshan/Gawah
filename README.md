@@ -5,7 +5,7 @@ Static, offline-capable Hindi & English proof-of-work web app for daily-wage wor
 ## Quick Start (3 Commands)
 
 ```bash
-git clone <repo-url> gawah
+git clone https://github.com/RavaniRoshan/Gawah gawah
 cd gawah
 docker compose up --build
 ```
